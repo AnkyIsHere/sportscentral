@@ -1,0 +1,94 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: var(--nf-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--nf-display), var(--nf-inter), ui-sans-serif, sans-serif;
+
+  --color-ink-950: #070708;
+  --color-ink-900: #0c0c0e;
+  --color-ink-850: #111114;
+  --color-ink-800: #16161a;
+  --color-ink-700: #1e1e23;
+  --color-ink-600: #2a2a31;
+  --color-ink-500: #3a3a43;
+  --color-mute: #9a9aa6;
+  --color-dim: #6b6b76;
+
+  --color-f1: #e10600;
+  --color-f1-soft: #ff3b30;
+  --color-live: #ef4444;
+  --color-up: #22c55e;
+  --color-down: #ef4444;
+
+  --animate-fade-up: fade-up 0.5s ease-out both;
+  --animate-pulse-dot: pulse-dot 1.6s ease-in-out infinite;
+
+  @keyframes fade-up {
+    from { opacity: 0; transform: translateY(8px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  @keyframes pulse-dot {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.4; transform: scale(0.8); }
+  }
+}
+
+@layer base {
+  html {
+    color-scheme: dark;
+    background: var(--color-ink-950);
+  }
+  body {
+    @apply bg-ink-950 text-white antialiased;
+    font-feature-settings: "tnum" 1, "cv11" 1;
+  }
+  ::selection {
+    background: color-mix(in oklab, var(--color-f1) 60%, transparent);
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-f1-soft);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+}
+
+@layer components {
+  .card {
+    @apply rounded-2xl border border-ink-600/70 bg-ink-850/80 backdrop-blur-sm;
+  }
+  .card-hover {
+    @apply transition duration-200 hover:-translate-y-0.5 hover:border-ink-500 hover:bg-ink-800;
+  }
+  .eyebrow {
+    @apply text-[11px] font-semibold uppercase tracking-[0.18em] text-mute;
+  }
+  .table-base {
+    @apply w-full text-left text-sm;
+  }
+  .table-base th {
+    @apply whitespace-nowrap px-3 py-2.5 text-[11px] font-semibold uppercase tracking-wider text-dim;
+  }
+  .table-base td {
+    @apply whitespace-nowrap px-3 py-2.5;
+  }
+  .table-base tbody tr {
+    @apply border-t border-ink-700 transition-colors hover:bg-ink-800/70;
+  }
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.bg-grid {
+  background-image:
+    linear-gradient(to right, rgb(255 255 255 / 0.035) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(255 255 255 / 0.035) 1px, transparent 1px);
+  background-size: 48px 48px;
+}
+
+.scrollbar-none::-webkit-scrollbar { display: none; }
+.scrollbar-none { scrollbar-width: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}

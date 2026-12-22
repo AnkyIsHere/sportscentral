@@ -1,0 +1,33 @@
+{
+  "name": "sportscentral",
+  "version": "0.1.0",
+  "private": true,
+  "description": "SPORTSCENTRAL — a universal sports statistics hub. Formula 1 is the first fully developed module.",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "typecheck": "tsc --noEmit",
+    "warm": "node scripts/warm-cache.mjs"
+  },
+  "dependencies": {
+    "clsx": "^2.1.1",
+    "fast-xml-parser": "^4.5.0",
+    "lucide-react": "^0.468.0",
+    "next": "15.5.31",
+    "pg": "^8.13.1",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "recharts": "^3.11.3",
+    "server-only": "^0.0.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.1.0",
+    "@types/node": "^22.10.0",
+    "@types/pg": "^8.11.10",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "tailwindcss": "^4.1.0",
+    "typescript": "^5.7.2"
+  }
+}

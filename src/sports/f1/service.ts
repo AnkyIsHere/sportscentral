@@ -2,8 +2,9 @@ import "server-only";
 import { cache } from "react";
 import { TTL } from "@/lib/data/fetcher";
 import { DataError, mergeMeta, settle, type DataMeta, type Fetched } from "@/lib/data/types";
-import { jolpica, jolpicaAllRaces, jolpicaCount } from "./jolpica/client";
-import type { JConstructor, JDriver, JRace } from "./jolpica/types";
+import { history, historyMeta, inSnapshot, snapshotConstructor, snapshotDriver, snapshotRace } from "./history";
+import { jolpica, jolpicaAllRaces } from "./jolpica/client";
+import type { JCircuit, JConstructor, JDriver, JRace } from "./jolpica/types";
 import { getLatestSession, getLatestSessionDrivers, getMeetings, type OF1Meeting, type OF1Session } from "./openf1/client";
 import { getCircuitInfo, type CircuitInfo } from "./openf1/multiviewer";
 import {
@@ -237,6 +238,50 @@ export const getSeasonSprints = cache(async (season: number): Promise<Fetched<Co
 });
 
 /* ------------------------------------------------------------------ */
+/* History snapshot + live seasons                                     */
+/* ------------------------------------------------------------------ */
+
+/** Race results of every season newer than the history snapshot (usually none or one). */
+const getPostSnapshotResults = cache(async (): Promise<Fetched<CompletedRace[]>> => {
+  const current = await getCurrentSeason();
+  const seasons = seasonRange(history.throughSeason + 1, current).reverse();
+  const lists = await Promise.all(seasons.map((s) => getSeasonResults(s)));
+  return ok(lists.flatMap((l) => l.data), historyMeta, ...lists.map((l) => l.meta));
+});
+
+export interface FinishCounts {
+  wins: number;
+  podiums: number;
+  /** Races started from grid P1. */
+  poles: number;
+}
+
+/** All-time wins, podiums and poles per driver or per constructor: snapshot plus live seasons. */
+const getFinishTallies = cache(async (by: "driver" | "constructor"): Promise<Fetched<Map<string, FinishCounts>>> => {
+  const live = await getPostSnapshotResults();
+  const counts = new Map<string, FinishCounts>();
+  const add = (key: string, field: keyof FinishCounts) => {
+    const c = counts.get(key) ?? { wins: 0, podiums: 0, poles: 0 };
+    c[field]++;
+    counts.set(key, c);
+  };
+  for (const [, , position, driverId, constructorId] of history.podiums) {
+    const key = by === "driver" ? driverId : constructorId;
+    add(key, "podiums");
+    if (position === 1) add(key, "wins");
+  }
+  for (const [, , driverId, constructorId] of history.poles) add(by === "driver" ? driverId : constructorId, "poles");
+  for (const race of live.data)
+    for (const r of race.results) {
+      const key = by === "driver" ? r.driver.id : r.team.id;
+      if (r.position === 1) add(key, "wins");
+      if (r.position !== null && r.position <= 3) add(key, "podiums");
+      if (r.grid === 1) add(key, "poles");
+    }
+  return ok(counts, live.meta);
+});
+
+/* ------------------------------------------------------------------ */
 /* Points progression (charts + points-per-race table)                 */
 /* ------------------------------------------------------------------ */
 
@@ -323,6 +368,11 @@ export const getSeasonProgression = cache(async (season: number): Promise<Fetche
 /* ------------------------------------------------------------------ */
 
 export const getDriver = cache(async (driverId: string): Promise<Fetched<F1Driver | null>> => {
+  const known = history.drivers.find((d) => d.driverId === driverId);
+  if (known) {
+    const enr = await getEnrichment();
+    return ok(mapDriver(known, enr.data), historyMeta, enr.meta);
+  }
   const [enr, res] = await Promise.all([getEnrichment(), jolpica(`drivers/${encodeURIComponent(driverId)}`, TTL.week)]);
   const d = res.data.DriverTable?.Drivers[0];
   return ok(d ? mapDriver(d, enr.data) : null, res.meta, enr.meta);
@@ -330,6 +380,14 @@ export const getDriver = cache(async (driverId: string): Promise<Fetched<F1Drive
 
 /** Season champion row (position 1 of the final standings). */
 export const getSeasonChampion = cache(async (season: number): Promise<Fetched<Champion | null>> => {
+  if (inSnapshot(season)) {
+    const c = history.driverChampions.find(([s]) => s === season);
+    if (!c) return ok(null, historyMeta);
+    const [, driverId, constructorId, points, wins] = c;
+    const d = snapshotDriver(driverId);
+    const teamName = constructorId ? snapshotConstructor(constructorId).name : null;
+    return ok({ season, id: driverId, name: `${d.givenName} ${d.familyName}`, teamName, points, wins }, historyMeta);
+  }
   const res = await jolpica(`${season}/driverStandings/1`, seasonTtl(season));
   const s = res.data.StandingsTable?.StandingsLists[0]?.DriverStandings?.[0];
   if (!s) return ok(null, res.meta);
@@ -348,6 +406,12 @@ export const getSeasonChampion = cache(async (season: number): Promise<Fetched<C
 
 export const getConstructorChampion = cache(async (season: number): Promise<Fetched<Champion | null>> => {
   if (season < FIRST_CONSTRUCTORS_SEASON) return ok(null);
+  if (inSnapshot(season)) {
+    const row = history.constructorStandings[season]?.find(([, position]) => position === 1);
+    if (!row) return ok(null, historyMeta);
+    const [constructorId, , , points, wins] = row;
+    return ok({ season, id: constructorId, name: snapshotConstructor(constructorId).name, teamName: null, points, wins }, historyMeta);
+  }
   const res = await jolpica(`${season}/constructorStandings/1`, seasonTtl(season));
   const s = res.data.StandingsTable?.StandingsLists[0]?.ConstructorStandings?.[0];
   if (!s) return ok(null, res.meta);
@@ -421,6 +485,21 @@ export const getDriverCareer = cache(async (driverId: string): Promise<Fetched<D
   );
 });
 
+/** Titles, wins, podiums and poles only — cheap enough to show on every driver card. */
+export const getDriverCareerTotals = cache(async (driverId: string): Promise<Fetched<FinishCounts & { titles: number[] }>> => {
+  const [tallies, lastCompleted, current] = await Promise.all([getFinishTallies("driver"), getLastCompletedSeason(), getCurrentSeason()]);
+  // Not settled individually: a missing season would silently undercount titles.
+  const liveChampions = await Promise.all(
+    seasonRange(history.throughSeason + 1, Math.min(lastCompleted, current)).map((s) => getSeasonChampion(s)),
+  );
+  const titles = [
+    ...history.driverChampions.filter(([, id]) => id === driverId).map(([season]) => season),
+    ...liveChampions.filter((c) => c.data?.id === driverId).map((c) => c.data!.season),
+  ];
+  const counts = tallies.data.get(driverId) ?? { wins: 0, podiums: 0, poles: 0 };
+  return ok({ ...counts, titles }, tallies.meta, ...liveChampions.map((c) => c.meta));
+});
+
 export const getDriverSeasonResults = cache(async (driverId: string, season: number): Promise<Fetched<CompletedRace[]>> => {
   const [enr, races] = await Promise.all([
     getEnrichment(),
@@ -434,40 +513,48 @@ export const getDriverSeasonResults = cache(async (driverId: string, season: num
 /* ------------------------------------------------------------------ */
 
 export const getConstructor = cache(async (teamId: string): Promise<Fetched<(F1TeamRef & { nationality: string | null; wikiUrl: string | null }) | null>> => {
+  const known = history.constructors.find((c) => c.constructorId === teamId);
+  if (known) {
+    const enr = await getEnrichment();
+    return ok({ ...mapTeam(known, enr.data), nationality: known.nationality ?? null, wikiUrl: known.url ?? null }, historyMeta, enr.meta);
+  }
   const [enr, res] = await Promise.all([getEnrichment(), jolpica(`constructors/${encodeURIComponent(teamId)}`, TTL.week)]);
   const c = res.data.ConstructorTable?.Constructors[0];
   return ok(c ? { ...mapTeam(c, enr.data), nationality: c.nationality ?? null, wikiUrl: c.url ?? null } : null, res.meta, enr.meta);
 });
 
-export const getConstructorCareer = cache(async (teamId: string) => {
-  const id = encodeURIComponent(teamId);
-  const [wins, p2, p3, poles] = await Promise.all([
-    jolpicaCount(`constructors/${id}/results/1`, TTL.day),
-    jolpicaCount(`constructors/${id}/results/2`, TTL.day),
-    jolpicaCount(`constructors/${id}/results/3`, TTL.day),
-    jolpicaCount(`constructors/${id}/grid/1/results`, TTL.day),
-  ]);
-  return ok(
-    { wins: wins.data, podiums: wins.data + p2.data + p3.data, poles: poles.data },
-    wins.meta, p2.meta, p3.meta, poles.meta,
-  );
+export const getConstructorCareer = cache(async (teamId: string): Promise<Fetched<FinishCounts>> => {
+  const tallies = await getFinishTallies("constructor");
+  return ok(tallies.data.get(teamId) ?? { wins: 0, podiums: 0, poles: 0 }, tallies.meta);
 });
 
 /** Championship position per season for every constructor, over a range of seasons. */
 export const getConstructorHistory = cache(async (fromSeason: number, toSeason: number) => {
   const seasons = seasonRange(Math.max(fromSeason, FIRST_CONSTRUCTORS_SEASON), toSeason).reverse();
-  const results = await Promise.all(seasons.map((s) => settle(getConstructorStandings(s))));
+  type Row = { teamId: string; position: number | null; points: number; wins: number };
+  const results = await Promise.all(
+    seasons.map(async (s) => {
+      if (inSnapshot(s)) {
+        const rows: Row[] = (history.constructorStandings[s] ?? []).map(([teamId, position, , points, wins]) => ({ teamId, position, points, wins }));
+        return { ok: true as const, value: { data: rows, meta: historyMeta } };
+      }
+      const live = await settle(getConstructorStandings(s));
+      if (!live.ok) return live;
+      const rows: Row[] = live.value.data.rows.map((r) => ({ teamId: r.team.id, position: r.position, points: r.points, wins: r.wins }));
+      return { ok: true as const, value: { data: rows, meta: live.value.meta } };
+    }),
+  );
   const pending = results.find((r) => !r.ok && r.error.includes("still being downloaded"));
   if (pending && !pending.ok) throw new DataError(pending.error, "jolpica", "pending");
-  const history: Record<string, { season: number; position: number | null; points: number; wins: number }[]> = {};
+  const byTeam: Record<string, { season: number; position: number | null; points: number; wins: number }[]> = {};
   const metas: DataMeta[] = [];
   results.forEach((r, i) => {
     if (!r.ok) return;
     metas.push(r.value.meta);
-    for (const row of r.value.data.rows)
-      (history[row.team.id] ??= []).push({ season: seasons[i], position: row.position, points: row.points, wins: row.wins });
+    for (const row of r.value.data)
+      (byTeam[row.teamId] ??= []).push({ season: seasons[i], position: row.position, points: row.points, wins: row.wins });
   });
-  return ok({ seasons, history }, ...metas);
+  return ok({ seasons, history: byTeam }, ...metas);
 });
 
 /* ------------------------------------------------------------------ */
@@ -480,6 +567,8 @@ export const getSeasonCircuits = cache(async (season: number): Promise<Fetched<F
 });
 
 export const getCircuit = cache(async (circuitId: string): Promise<Fetched<F1Circuit | null>> => {
+  const known = history.circuits.find((c) => c.circuitId === circuitId);
+  if (known) return ok(mapCircuit(known), historyMeta);
   const res = await jolpica(`circuits/${encodeURIComponent(circuitId)}`, TTL.week);
   const c = res.data.CircuitTable?.Circuits[0];
   return ok(c ? mapCircuit(c) : null, res.meta);
@@ -503,44 +592,41 @@ export interface CircuitFastestLap {
 }
 
 export const getCircuitHistory = cache(async (circuitId: string) => {
-  const id = encodeURIComponent(circuitId);
-  const [enr, winners, fastest] = await Promise.all([
-    getEnrichment(),
-    jolpicaAllRaces(`circuits/${id}/results/1`, TTL.week),
-    settle(jolpicaAllRaces(`circuits/${id}/fastest/1/results`, TTL.week)),
-  ]);
+  const [enr, live] = await Promise.all([getEnrichment(), getPostSnapshotResults()]);
+  const atCircuit = (season: number, round: number) => snapshotRace(season, round)?.[3] === circuitId;
 
-  const winnerRows: CircuitWinner[] = winners.data
-    .filter((r) => r.Results?.[0])
-    .map((r) => {
-      const res = r.Results![0];
-      return {
-        season: Number(r.season),
-        round: Number(r.round),
-        raceName: r.raceName,
-        driver: mapDriver(res.Driver, enr.data),
-        team: mapTeam(res.Constructor, enr.data),
-        time: res.Time?.time ?? null,
-      };
-    })
-    .reverse();
+  const winners: CircuitWinner[] = [];
+  for (const [season, round, position, driverId, constructorId, time] of history.podiums) {
+    if (position !== 1 || !atCircuit(season, round)) continue;
+    winners.push({
+      season,
+      round,
+      raceName: snapshotRace(season, round)![2],
+      driver: mapDriver(snapshotDriver(driverId), enr.data),
+      team: mapTeam(snapshotConstructor(constructorId), enr.data),
+      time,
+    });
+  }
 
-  const fastestLaps: CircuitFastestLap[] = fastest.ok
-    ? fastest.value.data
-        .flatMap((r) =>
-          (r.Results ?? []).map((res) => ({
-            season: Number(r.season),
-            driver: mapDriver(res.Driver, enr.data),
-            team: mapTeam(res.Constructor, enr.data),
-            time: res.FastestLap?.Time?.time ?? "",
-            ms: lapTimeToMs(res.FastestLap?.Time?.time) ?? Infinity,
-          })),
-        )
-        .filter((f) => Number.isFinite(f.ms))
-        .sort((a, b) => b.season - a.season)
-    : [];
+  const fastestLaps: CircuitFastestLap[] = [];
+  for (const [season, round, driverId, constructorId, time] of history.fastestLaps) {
+    const ms = lapTimeToMs(time);
+    if (!atCircuit(season, round) || ms === null) continue;
+    fastestLaps.push({ season, driver: mapDriver(snapshotDriver(driverId), enr.data), team: mapTeam(snapshotConstructor(constructorId), enr.data), time, ms });
+  }
 
-  return ok({ winners: winnerRows, fastestLaps }, winners.meta, fastest.ok ? fastest.value.meta : undefined, enr.meta);
+  for (const race of live.data) {
+    if (race.circuit.id !== circuitId) continue;
+    const winner = race.results.find((r) => r.position === 1);
+    if (winner) winners.push({ season: race.season, round: race.round, raceName: race.name, driver: winner.driver, team: winner.team, time: winner.time });
+    const fastest = race.results.find((r) => r.fastestLap?.rank === 1);
+    const ms = lapTimeToMs(fastest?.fastestLap?.time);
+    if (fastest?.fastestLap?.time && ms !== null) fastestLaps.push({ season: race.season, driver: fastest.driver, team: fastest.team, time: fastest.fastestLap.time, ms });
+  }
+
+  winners.sort((a, b) => b.season - a.season || b.round - a.round);
+  fastestLaps.sort((a, b) => b.season - a.season);
+  return ok({ winners, fastestLaps }, live.meta, enr.meta);
 });
 
 /** Matches a Jolpica race to its OpenF1 meeting by date, then loads circuit geometry. */
@@ -590,26 +676,22 @@ export const getConstructorChampions = cache(async () => {
   return collectChampions(seasonRange(FIRST_CONSTRUCTORS_SEASON, last), getConstructorChampion);
 });
 
-function countLeaders(races: JRace[][]): LeaderRow[] {
-  const counts = new Map<string, LeaderRow>();
-  for (const list of races)
-    for (const race of list)
-      for (const r of race.Results ?? []) {
-        const d: JDriver = r.Driver;
-        const row = counts.get(d.driverId) ?? { id: d.driverId, name: `${d.givenName} ${d.familyName}`, nationality: d.nationality ?? null, count: 0 };
-        row.count++;
-        counts.set(d.driverId, row);
-      }
-  return [...counts.values()].sort((a, b) => b.count - a.count);
-}
-
 export type LeaderKind = "wins" | "podiums" | "poles";
 
 export const getAllTimeLeaders = cache(async (kind: LeaderKind, top = 15): Promise<Fetched<LeaderRow[]>> => {
-  const paths = kind === "wins" ? ["results/1"] : kind === "podiums" ? ["results/1", "results/2", "results/3"] : ["grid/1/results"];
-  const lists = [];
-  for (const p of paths) lists.push(await jolpicaAllRaces(p, TTL.week));
-  return ok(countLeaders(lists.map((l) => l.data)).slice(0, top), ...lists.map((l) => l.meta));
+  const [tallies, live] = await Promise.all([getFinishTallies("driver"), getPostSnapshotResults()]);
+  const liveDrivers = new Map(live.data.flatMap((race) => race.results.map((r) => [r.driver.id, r.driver] as const)));
+  const rows: LeaderRow[] = [...tallies.data].map(([id, counts]) => {
+    const d = snapshotDriver(id);
+    const fallback = liveDrivers.get(id);
+    return {
+      id,
+      name: d.givenName ? `${d.givenName} ${d.familyName}` : (fallback?.fullName ?? id),
+      nationality: d.nationality ?? fallback?.nationality ?? null,
+      count: counts[kind],
+    };
+  });
+  return ok(rows.filter((r) => r.count > 0).sort((a, b) => b.count - a.count).slice(0, top), tallies.meta);
 });
 
 /* ------------------------------------------------------------------ */
@@ -658,23 +740,30 @@ export async function getLiveSession(): Promise<Fetched<OF1Session | null>> {
 /* Search index                                                        */
 /* ------------------------------------------------------------------ */
 
-async function allPages<T>(path: string, pick: (d: import("./jolpica/types").MRData) => T[]): Promise<Fetched<T[]>> {
-  const first = await jolpica(path, TTL.week, { limit: 100, offset: 0 });
-  const out = [...pick(first.data)];
-  const metas = [first.meta];
-  for (let offset = 100; offset < Number(first.data.total); offset += 100) {
-    const page = await jolpica(path, TTL.week, { limit: 100, offset });
-    out.push(...pick(page.data));
-    metas.push(page.meta);
-  }
-  return ok(out, ...metas);
+function withExtras<T>(base: T[], extras: T[], id: (x: T) => string): T[] {
+  const seen = new Set(base.map(id));
+  return [...base, ...extras.filter((x) => !seen.has(id(x)))];
 }
 
+/** Every driver, constructor and circuit: the snapshot directory plus this season's newcomers. */
 export const getSearchIndex = cache(async () => {
   const [drivers, constructors, circuits] = await Promise.all([
-    allPages<JDriver>("drivers", (d) => d.DriverTable?.Drivers ?? []),
-    allPages<JConstructor>("constructors", (d) => d.ConstructorTable?.Constructors ?? []),
-    allPages("circuits", (d) => d.CircuitTable?.Circuits ?? []),
+    settle(jolpica("current/drivers", TTL.day, { limit: 100 })),
+    settle(jolpica("current/constructors", TTL.day, { limit: 100 })),
+    settle(jolpica("current/circuits", TTL.day, { limit: 100 })),
   ]);
-  return ok({ drivers: drivers.data, constructors: constructors.data, circuits: circuits.data.map(mapCircuit) }, drivers.meta, constructors.meta, circuits.meta);
+  const extraDrivers: JDriver[] = drivers.ok ? (drivers.value.data.DriverTable?.Drivers ?? []) : [];
+  const extraTeams: JConstructor[] = constructors.ok ? (constructors.value.data.ConstructorTable?.Constructors ?? []) : [];
+  const extraCircuits: JCircuit[] = circuits.ok ? (circuits.value.data.CircuitTable?.Circuits ?? []) : [];
+  return ok(
+    {
+      drivers: withExtras(history.drivers, extraDrivers, (d) => d.driverId),
+      constructors: withExtras(history.constructors, extraTeams, (c) => c.constructorId),
+      circuits: withExtras(history.circuits, extraCircuits, (c) => c.circuitId).map(mapCircuit),
+    },
+    historyMeta,
+    drivers.ok ? drivers.value.meta : undefined,
+    constructors.ok ? constructors.value.meta : undefined,
+    circuits.ok ? circuits.value.meta : undefined,
+  );
 });

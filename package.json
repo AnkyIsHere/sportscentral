@@ -8,7 +8,8 @@
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
-    "warm": "node scripts/warm-cache.mjs"
+    "warm": "node scripts/warm-cache.mjs",
+    "history": "node scripts/build-f1-history.mjs"
   },
   "dependencies": {
     "clsx": "^2.1.1",

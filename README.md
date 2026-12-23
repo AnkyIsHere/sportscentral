@@ -73,6 +73,7 @@ API limitations.
 | `npm run build && npm start` | Production build |
 | `npm run typecheck` | TypeScript check |
 | `npm run warm` | Pre-fill the API cache (needs the server running) |
+| `npm run history` | Rebuild `src/sports/f1/history/f1-history.json`, the snapshot of every completed F1 season. Run once after each season ends and commit the file. |
 
 ## Data credits
 

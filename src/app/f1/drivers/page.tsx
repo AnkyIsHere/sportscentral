@@ -4,7 +4,7 @@ import { Suspense } from "react";
 import { Crown } from "lucide-react";
 import { settle } from "@/lib/data/types";
 import { formatPoints, ordinal } from "@/lib/format";
-import { getCurrentSeason, getDriverCareer, getDriverStandings, seasonRange, FIRST_SEASON } from "@/sports/f1/service";
+import { getCurrentSeason, getDriverCareerTotals, getDriverStandings, seasonRange, FIRST_SEASON } from "@/sports/f1/service";
 import { parseSeason, type SearchParams } from "@/sports/f1/params";
 import type { DriverStandingRow } from "@/sports/f1/models";
 import { EmptyState, ErrorState, PageHeader, Skeleton } from "@/components/ui/primitives";
@@ -15,7 +15,7 @@ import { DriverAvatar } from "@/components/f1/Media";
 export const metadata: Metadata = { title: "F1 Drivers" };
 
 async function CareerStats({ driverId }: { driverId: string }) {
-  const res = await settle(getDriverCareer(driverId));
+  const res = await settle(getDriverCareerTotals(driverId));
   if (!res.ok) return <p className="text-xs text-amber-300/80">Career stats unavailable right now</p>;
   const c = res.value.data;
   const stats = [

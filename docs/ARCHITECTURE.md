@@ -109,6 +109,11 @@ Browser ──► Next.js server component (page)
   finished seasons 30 days; all-time aggregates 1 week.
 - `react/cache` de-duplicates identical calls within one render, and the fetcher de-duplicates concurrent
   in-flight requests across renders.
+- **History snapshot:** completed seasons never change, so `scripts/build-f1-history.mjs` (`npm run history`)
+  downloads them once into `src/sports/f1/history/f1-history.json` (champions, final constructors' standings,
+  top-three finishes, poles, fastest laps, and the driver/constructor/circuit directories). The service answers
+  champions, career totals, circuit history, all-time leaders and search from this file, and fetches only seasons
+  newer than `throughSeason` live. Its `generatedAt` is shown as the "last updated" time. Rebuild after each season.
 - Optional ETL path: `scripts/ingest/f1_ingest.py` loads the same data into normalised tables for SQL
   analytics and a future database-first read path.
 
@@ -118,8 +123,8 @@ Browser ──► Next.js server component (page)
 | --- | --- | --- |
 | Jolpica-F1 | Burst 4 req/s, **~500 req/h sustained** (≈1 per 7.2 s); 429 or empty body when exceeded | Token bucket (burst 4, refill 7.5 s), honours `Retry-After`, persistent cache, stale-while-revalidate, `npm run warm` |
 | Jolpica-F1 | Max 100 rows per page; races split across pages | `jolpicaAllRaces` paginates and re-merges by season/round |
-| Jolpica-F1 | Standings always need a season (no all-time champions query) | One request per season, cached for 30 days; titles derived from per-season champions |
-| Jolpica-F1 | No aggregate endpoints (most wins etc.) | Computed from paginated result sets (≈48 requests, cached weekly) |
+| Jolpica-F1 | Standings always need a season (no all-time champions query) | Completed seasons come from the history snapshot; newer seasons are fetched one request per season |
+| Jolpica-F1 | No aggregate endpoints (most wins etc.) | Computed from the history snapshot plus live results of newer seasons |
 | Jolpica-F1 | Qualifying data only from 1994 | Poles counted as starts from grid P1 (matches official totals for e.g. Senna's 65); labelled in the UI |
 | Jolpica-F1 | Fastest-lap times only from 2004 | Labelled; circuit "fastest race lap on record" carries historical context |
 | Jolpica-F1 | A driver's constructor list in standings is not chronological | Current team taken from the latest race classification |
